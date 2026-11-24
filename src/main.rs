@@ -61,11 +61,13 @@ fn processes() -> Result<(), String> {
     attach_console();
     let conn = local::db::open(&paths::local_db()).map_err(|e| e.to_string())?;
     let activity = local::db::activity(&conn).map_err(|e| e.to_string())?;
+    let cpu_use = local::cputimes::Sampler::manual();
     let mut sys = local::tree::snapshot();
     std::thread::sleep(std::time::Duration::from_millis(500));
     sys.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, local::tree::refresh_kind());
     let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1) as f64;
-    let t = local::tree::Tree::build(&sys, cores, &activity, chrono::Utc::now().timestamp());
+    let cpu = cpu_use.take().map(|w| w.by_pid);
+    let t = local::tree::Tree::build(&sys, cores, cpu.as_ref(), &activity, chrono::Utc::now().timestamp());
     let me = local::tree::my_session();
     let mb = |b: u64| b as f64 / 1_048_576.0;
     println!("

@@ -114,8 +114,9 @@ fn detail(p: &sysinfo::Process) -> String {
 
 impl Tree {
     /// Builds the tree from an already refreshed process list. `activity` maps
-    /// (pid, start time) to when that process last used the CPU.
-    pub fn build(sys: &System, cores: f64, activity: &HashMap<(u32, i64), i64>, now: i64) -> Tree {
+    /// (pid, start time) to when that process last used the CPU. `cpu` is CPU per pid from
+    /// `cputimes` (it sees every process); without it sysinfo's numbers are used.
+    pub fn build(sys: &System, cores: f64, cpu: Option<&HashMap<u32, f64>>, activity: &HashMap<(u32, i64), i64>, now: i64) -> Tree {
         let mut nodes = HashMap::new();
         for (pid, p) in sys.processes() {
             let pid = pid.as_u32();
@@ -140,7 +141,7 @@ impl Tree {
                     orphan,
                     name: p.name().to_string_lossy().to_string(),
                     exe: p.exe().map(|e| e.display().to_string()),
-                    cpu: p.cpu_usage() as f64 / cores,
+                    cpu: cpu.map_or(p.cpu_usage() as f64 / cores, |m| m.get(&pid).copied().unwrap_or(0.0)),
                     mem: p.memory(),
                     detail: detail(p),
                     cmdline: p.cmd().iter().map(|a| a.to_string_lossy().to_ascii_lowercase()).collect::<Vec<_>>().join(" "),

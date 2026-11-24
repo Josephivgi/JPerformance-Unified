@@ -531,7 +531,7 @@ async function pcNow() {
     ${rows.map(a => `<tr tabindex="0" class="click" data-pcapp="${esc(a.app)}"><td class="fill">${appName(a)}</td>
       <td class="r ${S.sort === 'io' ? 'opt' : ''}"><div class="barcell"><b>${pct(a.cpu)}</b>${bar(a.cpu / maxCpu * 100)}</div></td>
       <td class="r"><div class="barcell"><b>${bytes(a.mem)}</b>${bar(a.mem / maxMem * 100)}</div></td>
-      <td class="r num ${S.sort === 'io' ? '' : 'opt'}">${rate(a.io_rate)}</td><td class="r num opt2">${a.procs}</td><td class="r">${stopBtn(a)}</td></tr>`).join('')}
+      <td class="r num ${S.sort === 'io' ? '' : 'opt'}">${rate(a.io_rate)}</td><td class="r num opt2">${procsCell(a)}</td><td class="r">${stopBtn(a)}</td></tr>`).join('')}
     </tbody></table></div>
     <p class="note" style="padding:8px 16px 12px">Not sure what is safe to stop? <button class="btn small ghost" data-tab="cleanup">${ic('broom')}Open Clean up</button> groups everything by the app that started it.</p>
   </section>`;
@@ -573,9 +573,15 @@ const moreRow = (shown, total, key, cols) => total > shown && !S.showAll.has(key
 // Display name for a bare program file, from the latest live readings when the app is running.
 // Recorded names first (they cover closed apps and name runtimes by their program file), then live readings.
 const exeName = exe => { const n = S.histNames?.[exe]; if (n) return n; const a = (S.pcHead?.apps || []).find(x => x.app === exe); return a ? friendly(a) : stem(exe); };
+// Rows that are not programs: CPU time no running process is charged for.
+const PSEUDO = new Set(['System interrupts', 'Processes that already ended']);
+// How often a program starts new processes, shown under its process count when it is often.
+const startsSub = a => !(a.starts >= 0.2) ? '' : `<span class="sub" title="New processes of this program started, averaged over the last reading">${a.starts >= 1 ? Math.round(a.starts) + '/s' : Math.round(a.starts * 60) + '/min'} started</span>`;
+const procsCell = a => PSEUDO.has(a.app) ? '–' : `${a.procs}${startsSub(a)}`;
 // Stop always asks first, and says how many processes it ends.
 // named: say which app, where the row does not already show it (findings).
 function stopBtn(a, named) {
+  if (PSEUDO.has(a.app)) return '';
   if (a.protected) return `<span class="muted note-sm">${/^jperformance/i.test(a.app) ? 'This app' : 'Part of Windows'}</span>`;
   // Stop ends every process of the program file, and a live name can be one window's title, so a stop
   // that ends more than one process names the file and the count.
@@ -691,7 +697,7 @@ async function pcRunning() {
   <div class="toolbar"><input class="input" id="runq" type="search" placeholder="Find an app" value="${esc(S.runQuery)}" aria-label="Find an app"><span class="lbl">Sort by</span>${seg('sort', [['cpu', 'CPU'], ['mem', 'Memory'], ['private', 'Committed']], key)}<span class="grow"></span><span class="muted" style="font-size:12px">Stopping asks an app to close like quitting it, and ends apps with no window. Nothing is uninstalled. The list pauses while you are using it.</span></div>
   <section class="panel"><div><table class="tbl freeze stick-head"><thead><tr><th>App</th><th class="r">Processes</th><th class="r">CPU</th><th class="r">Memory</th><th class="r" title="Private memory the app has been promised. This is what fills the commit limit.">Committed</th><th></th></tr></thead><tbody>
     ${apps.map(a => `<tr><td class="fill">${appName(a, false)}${runTitles(a) ? `<span class="titles one" title="${esc(runTitles(a))}">${esc(runTitles(a))}</span>` : ''}</td>
-      <td class="r num">${a.procs}</td><td class="r num">${pct(a.cpu)}</td><td class="r num">${bytes(a.mem)}</td><td class="r num">${a.private ? bytes(a.private) : '–'}</td>
+      <td class="r num">${procsCell(a)}</td><td class="r num">${pct(a.cpu)}</td><td class="r num">${bytes(a.mem)}</td><td class="r num">${a.private ? bytes(a.private) : '–'}</td>
       <td class="r">${stopBtn(a)}</td></tr>`).join('') || '<tr><td colspan="6" class="empty">No app matches.</td></tr>'}
   </tbody></table></div>
   <p class="note" style="padding:10px 16px 14px">Processes with the same name count as one app here, so stopping node.exe ends every node.exe. To stop one session or helper on its own, use <button class="btn small ghost" data-tab="cleanup">${ic('broom')}Clean up</button>.</p></section>`;

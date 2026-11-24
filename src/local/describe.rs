@@ -9,6 +9,8 @@ pub fn known(app: &str) -> Option<&'static str> {
     let key = key.trim_end_matches(".exe");
     Some(match key {
         "system" => "The Windows kernel. High use usually means a driver or heavy disk activity.",
+        "system interrupts" => "Not an app. CPU time spent answering hardware (drivers, disk, network, USB). Task Manager shows the same row.",
+        "processes that already ended" => "Not an app. CPU used by processes that started and ended within a fraction of a second, too fast to name.",
         "system idle process" | "idle" => "Not a real app. It shows how much of the CPU is free.",
         "registry" => "Holds the Windows registry in memory.",
         "memory compression" => "Windows compresses memory here when RAM is running low.",

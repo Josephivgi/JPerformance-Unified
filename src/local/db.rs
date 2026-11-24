@@ -42,7 +42,8 @@ CREATE TABLE IF NOT EXISTS live_apps (
     ts       INTEGER NOT NULL,
     last_active INTEGER NOT NULL DEFAULT 0,
     titles   TEXT,
-    private  INTEGER NOT NULL DEFAULT 0
+    private  INTEGER NOT NULL DEFAULT 0,
+    starts   REAL    NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
@@ -149,7 +150,7 @@ fn migrate(conn: &Connection) -> Result<()> {
              CREATE TABLE live_apps (
                 app TEXT PRIMARY KEY, cpu REAL NOT NULL, mem INTEGER NOT NULL, io_rate REAL NOT NULL,
                 procs INTEGER NOT NULL, ts INTEGER NOT NULL, last_active INTEGER NOT NULL DEFAULT 0, titles TEXT,
-                private INTEGER NOT NULL DEFAULT 0);",
+                private INTEGER NOT NULL DEFAULT 0, starts REAL NOT NULL DEFAULT 0);",
         )?;
     }
     let has_title = conn
@@ -169,6 +170,13 @@ fn migrate(conn: &Connection) -> Result<()> {
                      THEN window_title ELSE description END AS description
          FROM apps;",
     )?;
+    // Processes started per second, per program.
+    let has_starts = conn
+        .prepare("SELECT 1 FROM pragma_table_info('live_apps') WHERE name = 'starts'")?
+        .exists([])?;
+    if !has_starts {
+        conn.execute_batch("ALTER TABLE live_apps ADD COLUMN starts REAL NOT NULL DEFAULT 0")?;
+    }
     let has_planned = conn
         .prepare("SELECT 1 FROM pragma_table_info('sessions') WHERE name = 'planned_end'")?
         .exists([])?;
@@ -294,6 +302,8 @@ pub struct LiveApp {
     pub titles: Option<String>,
     /// Memory the app has been promised and cannot be shared (private bytes).
     pub private: u64,
+    /// Processes of this program started per second.
+    pub starts: f64,
 }
 
 pub fn write_sample(conn: &mut Connection, s: &SystemSample, live: &[LiveApp]) -> Result<()> {
@@ -321,10 +331,10 @@ pub fn write_sample(conn: &mut Connection, s: &SystemSample, live: &[LiveApp]) -
     tx.execute("DELETE FROM live_apps", [])?;
     {
         let mut stmt = tx.prepare(
-            "INSERT INTO live_apps(app, cpu, mem, io_rate, procs, ts, titles, private) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO live_apps(app, cpu, mem, io_rate, procs, ts, titles, private, starts) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         )?;
         for a in live {
-            stmt.execute(params![a.app, a.cpu, a.mem as i64, a.io_rate, a.procs, s.ts, a.titles, a.private as i64])?;
+            stmt.execute(params![a.app, a.cpu, a.mem as i64, a.io_rate, a.procs, s.ts, a.titles, a.private as i64, a.starts])?;
         }
     }
     tx.execute(
@@ -767,13 +777,14 @@ pub struct LiveRow {
     /// Taskbar window titles right now, joined with " | ".
     pub titles: Option<String>,
     pub private: u64,
+    pub starts: f64,
 }
 
 /// Running apps with their raw file description (not the view's last-window-title swap); the window titles
 /// open right now are in `titles`.
 pub fn live_apps(conn: &Connection) -> Result<Vec<LiveRow>> {
     let mut stmt = conn.prepare(
-        "SELECT l.app, a.description, l.cpu, l.mem, l.io_rate, l.procs, a.exe_path, l.titles, l.private
+        "SELECT l.app, a.description, l.cpu, l.mem, l.io_rate, l.procs, a.exe_path, l.titles, l.private, l.starts
          FROM live_apps l LEFT JOIN apps a ON a.app = l.app
          ORDER BY l.cpu DESC, l.mem DESC",
     )?;
@@ -788,6 +799,7 @@ pub fn live_apps(conn: &Connection) -> Result<Vec<LiveRow>> {
             exe_path: r.get(6)?,
             titles: r.get(7)?,
             private: r.get::<_, i64>(8)? as u64,
+            starts: r.get(9)?,
         })
     })?;
     rows.collect()

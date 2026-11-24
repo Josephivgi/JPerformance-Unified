@@ -23,7 +23,7 @@ struct App {
     /// Findings by time range. A week of them takes seconds to work out and changes slowly.
     findings: Mutex<HashMap<i64, (Instant, Value)>>,
     /// The process list kept between Clean up refreshes, so CPU use is measured over the time between them.
-    procs: Mutex<Option<(sysinfo::System, Instant)>>,
+    procs: Mutex<Option<(sysinfo::System, crate::local::cputimes::Sampler, Instant)>>,
     /// How many clean-up suggestions the last look found, for the sidebar.
     cleanup_n: Mutex<Option<(Instant, usize)>>,
 }
@@ -176,6 +176,7 @@ fn live_json(rows: &[ldb::LiveRow]) -> Vec<Value> {
                 "procs": r.procs,
                 "titles": r.titles,
                 "private": r.private,
+                "starts": r.starts,
                 "protected": procs::is_protected(&r.app, r.exe_path.as_deref()),
                 "runtime": runtime,
             })
@@ -528,28 +529,31 @@ async fn pc_tree(app: tauri::State<'_, App>) -> Res {
     };
     let held = app.procs.lock().unwrap().take();
     let (sys, groups, suggestions) = tauri::async_runtime::spawn_blocking(move || {
-        let mut sys = match held {
-            Some((mut s, at)) if at.elapsed() < Duration::from_secs(60) => {
+        let sys = match held {
+            Some((mut s, c, at)) if at.elapsed() < Duration::from_secs(60) => {
                 s.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, tree::refresh_kind());
-                s
+                (s, c)
             }
             _ => {
+                let c = crate::local::cputimes::Sampler::manual();
                 let mut s = tree::snapshot();
                 std::thread::sleep(Duration::from_millis(400));
                 s.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, tree::refresh_kind());
-                s
+                (s, c)
             }
         };
+        let (mut sys, cpu_use) = sys;
+        let cpu = cpu_use.take().map(|w| w.by_pid);
         sys.refresh_memory();
         let me = tree::my_session();
-        let t = tree::Tree::build(&sys, cores(), &activity, now());
+        let t = tree::Tree::build(&sys, cores(), cpu.as_ref(), &activity, now());
         let groups = t.groups(me);
         let sugg = t.suggestions(me);
-        (sys, groups, sugg)
+        ((sys, cpu_use), groups, sugg)
     })
     .await
     .map_err(e)?;
-    *app.procs.lock().unwrap() = Some((sys, Instant::now()));
+    *app.procs.lock().unwrap() = Some((sys.0, sys.1, Instant::now()));
     *app.cleanup_n.lock().unwrap() = Some((Instant::now(), suggestions.len()));
     Ok(json!({
         "groups": groups,
@@ -570,7 +574,7 @@ async fn pc_tree(app: tauri::State<'_, App>) -> Res {
 async fn stop_tree(app: tauri::State<'_, App>, targets: Vec<(u32, i64)>, force: bool, reason: Option<String>) -> Res {
     let results = tauri::async_runtime::spawn_blocking(move || {
         let sys = tree::snapshot();
-        let t = tree::Tree::build(&sys, cores(), &HashMap::new(), now());
+        let t = tree::Tree::build(&sys, cores(), None, &HashMap::new(), now());
         tree::stop_trees(&t, &targets, force)
     })
     .await

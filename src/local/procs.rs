@@ -19,7 +19,7 @@ const PROTECTED: &[&str] = &[
     "taskhostw", "conhost", "dllhost", "runtimebroker", "applicationframehost", "shellexperiencehost",
     "startmenuexperiencehost", "searchhost", "searchindexer", "textinputhost", "spoolsv", "audiodg", "msmpeng",
     "mpdefendercoreservice", "nissrv", "securityhealthservice", "securityhealthsystray", "smartscreen", "wudfhost",
-    "wmiprvse", "jperformance",
+    "wmiprvse", "jperformance", "system interrupts", "processes that already ended",
 ];
 
 /// True for apps that cannot be stopped from JPerformance.

@@ -25,7 +25,8 @@ fn run() -> db::Result<()> {
     let kind = ProcessRefreshKind::nothing().with_cpu().with_memory().with_disk_usage();
     let mut sys = System::new();
     let mut warm = false;
-    let mut cpu_use = super::cputimes::Usage::new(cores);
+    // Read once a second when recording; no background thread while nothing is recorded.
+    let cpu_use = super::cputimes::Sampler::manual();
     let mut last = Instant::now();
     let mut gone_since: HashMap<i64, Instant> = HashMap::new();
 
@@ -47,7 +48,7 @@ fn run() -> db::Result<()> {
         }
 
         sys.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
-        let cpu_by_pid = cpu_use.sample();
+        let cpu_win = cpu_use.take();
         let elapsed = last.elapsed().as_secs_f64().max(0.001);
         last = Instant::now();
         if !warm {
@@ -64,12 +65,18 @@ fn run() -> db::Result<()> {
                 continue;
             }
             let mut s = db::SessionSample { ts, cpu: 0.0, mem: 0, io_rate: 0.0, procs: 0 };
-            for (pid, p) in sys.processes().iter().filter(|(_, p)| p.name().to_string_lossy() == app.as_str()) {
+            for p in sys.processes().values().filter(|p| p.name().to_string_lossy() == app.as_str()) {
                 let du = p.disk_usage();
-                s.cpu += cpu_by_pid.get(&pid.as_u32()).copied().unwrap_or(p.cpu_usage() as f64 / cores);
+                if cpu_win.is_none() {
+                    s.cpu += p.cpu_usage() as f64 / cores;
+                }
                 s.mem += p.memory();
                 s.io_rate += (du.read_bytes + du.written_bytes) as f64 / elapsed;
                 s.procs += 1;
+            }
+            // Includes processes of this app that started and ended within the last second.
+            if let Some(w) = &cpu_win {
+                s.cpu = w.by_name.get(app.as_str()).copied().unwrap_or(0.0);
             }
             if s.procs == 0 {
                 let since = *gone_since.entry(*id).or_insert_with(Instant::now);

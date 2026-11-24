@@ -30,6 +30,8 @@ struct Now {
     mem: u64,
     private: u64,
     io: u64,
+    /// Processes started per second.
+    starts: f64,
     procs: i64,
 }
 
@@ -56,7 +58,8 @@ pub fn run(stop: &AtomicBool) -> Result<(), String> {
         .with_cmd(UpdateKind::OnlyIfNotSet);
     sys.refresh_cpu_usage();
     sys.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
-    let mut cpu_use = super::cputimes::Usage::new(cores);
+    // Checks for new and ended processes 20 times a second, so short-lived processes count too.
+    let cpu_use = super::cputimes::Sampler::start(Duration::from_millis(50));
     let mut last = Instant::now();
     std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL.max(Duration::from_secs(1)));
 
@@ -95,7 +98,7 @@ pub fn run(stop: &AtomicBool) -> Result<(), String> {
         sys.refresh_memory();
         sys.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
         nets.refresh(true);
-        let cpu_by_pid = cpu_use.sample();
+        let cpu_win = cpu_use.take();
         let elapsed_ms = last.elapsed().as_millis().max(1) as i64;
         last = Instant::now();
         let ts = chrono::Utc::now().timestamp();
@@ -113,7 +116,9 @@ pub fn run(stop: &AtomicBool) -> Result<(), String> {
             io_read += du.read_bytes;
             io_write += du.written_bytes;
             let e = apps.entry(name.clone()).or_default();
-            e.cpu += cpu_by_pid.get(&pid.as_u32()).copied().unwrap_or(p.cpu_usage() as f64 / cores);
+            if cpu_win.is_none() {
+                e.cpu += p.cpu_usage() as f64 / cores;
+            }
             e.mem += p.memory();
             // On Windows this is the process's private bytes (its share of the commit charge).
             e.private += p.virtual_memory();
@@ -129,6 +134,24 @@ pub fn run(stop: &AtomicBool) -> Result<(), String> {
                     log(&format!("upsert_app failed: {e}"));
                 }
             }
+        }
+
+        // CPU per program from the sampler, including processes that ended since the last sample,
+        // plus the time no running process accounts for, so the list adds up to the total.
+        if let Some(w) = &cpu_win {
+            use super::cputimes::{ENDED, INTERRUPTS};
+            for (name, cpu) in &w.by_name {
+                if !name.is_empty() {
+                    apps.entry(name.clone()).or_default().cpu += cpu;
+                }
+            }
+            for (name, n) in &w.starts {
+                if !name.is_empty() {
+                    apps.entry(name.clone()).or_default().starts += *n as f64 / w.secs;
+                }
+            }
+            apps.entry(INTERRUPTS.to_string()).or_default().cpu += w.interrupts;
+            apps.entry(ENDED.to_string()).or_default().cpu += w.ended;
         }
 
         // A process counts as active when it used more than 0.5% of one core since the last sample.
@@ -208,7 +231,7 @@ pub fn run(stop: &AtomicBool) -> Result<(), String> {
             commit_used,
             commit_total,
             ts,
-            cpu: sys.global_cpu_usage() as f64,
+            cpu: cpu_win.as_ref().map_or(sys.global_cpu_usage() as f64, |w| w.busy),
             mem_used: sys.used_memory(),
             mem_total: sys.total_memory(),
             io_read,
@@ -217,7 +240,7 @@ pub fn run(stop: &AtomicBool) -> Result<(), String> {
             net_tx,
             interval_ms: elapsed_ms,
             proc_count: apps.values().map(|n| n.procs).sum(),
-            app_count: apps.len() as i64,
+            app_count: apps.values().filter(|n| n.procs > 0).count() as i64,
         };
 
         // Taskbar window titles per app.
@@ -254,6 +277,7 @@ pub fn run(stop: &AtomicBool) -> Result<(), String> {
                 // Every open window, so the Running row shows all the windows Stop would close.
                 titles: titles.get(name).map(|t| t.join(" | ")),
                 private: n.private,
+                starts: n.starts,
             })
             .collect();
 
@@ -319,7 +343,7 @@ pub fn commit_charge() -> (u64, u64) {
 /// started them closed, once they have been idle for `idle_for` seconds. Only the user's own session.
 fn auto_cleanup(conn: &rusqlite::Connection, sys: &System, cores: f64, activity: &HashMap<(u32, i64), (u64, i64)>, ts: i64, idle_for: i64, session: Option<u32>) {
     let act: HashMap<(u32, i64), i64> = activity.iter().map(|(k, v)| (*k, v.1)).collect();
-    let t = tree::Tree::build(sys, cores, &act, ts);
+    let t = tree::Tree::build(sys, cores, None, &act, ts);
     let targets: Vec<(u32, i64)> = t
         .suggestions(session)
         .into_iter()
