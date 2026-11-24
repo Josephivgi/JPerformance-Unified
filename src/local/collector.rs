@@ -56,6 +56,7 @@ pub fn run(stop: &AtomicBool) -> Result<(), String> {
         .with_cmd(UpdateKind::OnlyIfNotSet);
     sys.refresh_cpu_usage();
     sys.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
+    let mut cpu_use = super::cputimes::Usage::new(cores);
     let mut last = Instant::now();
     std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL.max(Duration::from_secs(1)));
 
@@ -94,6 +95,7 @@ pub fn run(stop: &AtomicBool) -> Result<(), String> {
         sys.refresh_memory();
         sys.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
         nets.refresh(true);
+        let cpu_by_pid = cpu_use.sample();
         let elapsed_ms = last.elapsed().as_millis().max(1) as i64;
         last = Instant::now();
         let ts = chrono::Utc::now().timestamp();
@@ -111,7 +113,7 @@ pub fn run(stop: &AtomicBool) -> Result<(), String> {
             io_read += du.read_bytes;
             io_write += du.written_bytes;
             let e = apps.entry(name.clone()).or_default();
-            e.cpu += p.cpu_usage() as f64 / cores;
+            e.cpu += cpu_by_pid.get(&pid.as_u32()).copied().unwrap_or(p.cpu_usage() as f64 / cores);
             e.mem += p.memory();
             // On Windows this is the process's private bytes (its share of the commit charge).
             e.private += p.virtual_memory();

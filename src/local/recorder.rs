@@ -25,6 +25,7 @@ fn run() -> db::Result<()> {
     let kind = ProcessRefreshKind::nothing().with_cpu().with_memory().with_disk_usage();
     let mut sys = System::new();
     let mut warm = false;
+    let mut cpu_use = super::cputimes::Usage::new(cores);
     let mut last = Instant::now();
     let mut gone_since: HashMap<i64, Instant> = HashMap::new();
 
@@ -46,6 +47,7 @@ fn run() -> db::Result<()> {
         }
 
         sys.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
+        let cpu_by_pid = cpu_use.sample();
         let elapsed = last.elapsed().as_secs_f64().max(0.001);
         last = Instant::now();
         if !warm {
@@ -62,9 +64,9 @@ fn run() -> db::Result<()> {
                 continue;
             }
             let mut s = db::SessionSample { ts, cpu: 0.0, mem: 0, io_rate: 0.0, procs: 0 };
-            for p in sys.processes().values().filter(|p| p.name().to_string_lossy() == app.as_str()) {
+            for (pid, p) in sys.processes().iter().filter(|(_, p)| p.name().to_string_lossy() == app.as_str()) {
                 let du = p.disk_usage();
-                s.cpu += p.cpu_usage() as f64 / cores;
+                s.cpu += cpu_by_pid.get(&pid.as_u32()).copied().unwrap_or(p.cpu_usage() as f64 / cores);
                 s.mem += p.memory();
                 s.io_rate += (du.read_bytes + du.written_bytes) as f64 / elapsed;
                 s.procs += 1;
