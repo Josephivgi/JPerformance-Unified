@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 chrono = "0.4.45"
+nvml-wrapper = "0.13.0"
 rusqlite = { version = "0.40.2", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1"
@@ -19,7 +20,8 @@ sysinfo = "0.39.6"
 tauri = { version = "2", features = ["custom-protocol"] }
 tauri-plugin-single-instance = "2"
 ureq = { version = "3", features = ["json"] }
-windows-sys = { version = "0.61.2", features = ["Wdk_System_SystemInformation", "Win32_Storage_FileSystem", "Win32_Foundation", "Win32_System_Console", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_System_ProcessStatus", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell"] }
+winapi = { version = "0.3.9", features = ["dxgi"] }
+windows-sys = { version = "0.61.2", features = ["Wdk_System_SystemInformation", "Win32_Storage_FileSystem", "Win32_Foundation", "Win32_System_Console", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_System_ProcessStatus", "Win32_System_Performance", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell"] }
 winreg = "0.56.0"
 
 [build-dependencies]

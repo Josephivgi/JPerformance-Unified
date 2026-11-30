@@ -60,6 +60,8 @@ pub fn run(stop: &AtomicBool) -> Result<(), String> {
     sys.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
     // Checks for new and ended processes 20 times a second, so short-lived processes count too.
     let cpu_use = super::cputimes::Sampler::start(Duration::from_millis(50));
+    let mut sensors = super::sensors::Sensors::new();
+    log(&format!("hardware sensors: {}", sensors.status()));
     let mut last = Instant::now();
     std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL.max(Duration::from_secs(1)));
 
@@ -226,12 +228,14 @@ pub fn run(stop: &AtomicBool) -> Result<(), String> {
             .iter()
             .fold((0u64, 0u64), |(r, t), (_, n)| (r + n.received(), t + n.transmitted()));
 
+        let hardware = sensors.read();
         let (commit_used, commit_total) = commit_charge();
         let sample = db::SystemSample {
             commit_used,
             commit_total,
             ts,
             cpu: cpu_win.as_ref().map_or(sys.global_cpu_usage() as f64, |w| w.busy),
+            cpu_temp_c: hardware.cpu_temp_c,
             mem_used: sys.used_memory(),
             mem_total: sys.total_memory(),
             io_read,
@@ -281,7 +285,19 @@ pub fn run(stop: &AtomicBool) -> Result<(), String> {
             })
             .collect();
 
-        if let Err(e) = db::write_sample(&mut conn, &sample, &live) {
+        let gpu_rows: Vec<db::GpuSample> = hardware
+            .gpus
+            .iter()
+            .map(|g| db::GpuSample {
+                key: g.key.clone(),
+                name: g.name.clone(),
+                usage: g.usage,
+                temp_c: g.temp_c,
+                mem_used: g.mem_used,
+                mem_total: g.mem_total,
+            })
+            .collect();
+        if let Err(e) = db::write_sample(&mut conn, &sample, &live, &gpu_rows) {
             log(&format!("write_sample failed: {e}"));
         }
 

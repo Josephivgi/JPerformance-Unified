@@ -36,6 +36,7 @@ const ic = (n, cls = 'i') => `<svg class="${cls}" viewBox="0 0 16 16">${I[n]}</s
 /* ================= Formatting ================= */
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const pct = v => v == null || isNaN(v) ? '–' : v < 10 ? v.toFixed(1) + '%' : Math.round(v) + '%';
+const tempC = v => v == null || isNaN(v) ? '–' : Math.round(v) + '°C';
 // axis: drop a trailing ".0", so a chart axis reads "6 GB / 3 GB".
 function bytes(b, axis) {
   const u = ['B', 'KB', 'MB', 'GB', 'TB']; let v = Math.max(0, b || 0), i = 0;
@@ -362,7 +363,7 @@ async function pageOverview() {
   const n = 1 + watchedS.length;
   const pcRow = `<tr tabindex="0" data-go="machine" data-m="pc">
       <td><div class="mname"><b>${esc(pc.host.name)}</b><span class="line2"><span class="kind">${ic('pc')}This PC</span></span></div></td>
-      <td><div class="cellv"><div class="top"><b class="num">${pct(pcLatest?.cpu)}</b><span>${pc.host.cores} threads</span></div>${spark(pc.cpu_hour.map(p => p[1]), 100)}</div></td>
+      <td><div class="cellv"><div class="top"><b class="num">${pct(pcLatest?.cpu)}</b><span>${pc.host.cores} threads${pcLatest?.cpu_temp_c != null ? ` · ${tempC(pcLatest.cpu_temp_c)}` : ''}</span></div>${spark(pc.cpu_hour.map(p => p[1]), 100)}</div></td>
       <td><div class="cellv"><div class="top"><b class="num">${pct(pcLatest?.mem_pct)}</b><span>${ofBytes(pcLatest?.mem_used, memTotal)}</span></div>${meter(pcLatest?.mem_pct)}</div></td>
       <td><div class="cellv">${disk ? `<div class="top"><b class="num">${Math.round(disk.pct)}%</b><span>${esc(disk.mount)} ${bytes(disk.free)} free</span></div>${meter(disk.pct)}` : '<span class="muted">–</span>'}</div></td>
       <td><div class="cellv"><div class="top"><span>in</span><b class="num">${rate(pc.net_in)}</b></div><div class="top"><span>out</span><b class="num">${rate(pc.net_out)}</b></div></div></td>
@@ -514,16 +515,30 @@ async function pcNow() {
   const key = S.sort === 'mem' ? 'mem' : S.sort === 'io' ? 'io_rate' : 'cpu';
   const rows = [...d.apps].sort((a, b) => b[key] - a[key]).slice(0, 8);
   const maxMem = Math.max(1, ...d.apps.map(a => a.mem)), maxCpu = Math.max(1, ...d.apps.map(a => a.cpu));
+  const gpus = d.gpus || [], gpu = gpus[0];
+  const gpuSeries = g => ((d.gpu_series || []).find(x => x.key === g?.name)?.points || []);
+  const gpuVals = (g, k) => gpuSeries(g).map(x => x[k]);
+  const gpuDetail = g => [g.temp_c != null ? tempC(g.temp_c) : '', g.mem_used && g.mem_total ? ofBytes(g.mem_used, g.mem_total) : '', esc(g.name)].filter(Boolean).join(' · ');
   if (!p) return `<section class="panel"><div class="empty">No readings yet. The recorder takes its first sample within a few seconds.</div></section>`;
   return `
   <div class="tiles">
     ${tile('CPU', pct(p.cpu), `Whole processor, ${d.host.cores} threads`, r.map(x => x.cpu), 100)}
+    ${p.cpu_temp_c != null ? tile('CPU temperature', tempC(p.cpu_temp_c), 'Warmest thermal zone Windows exposes', r.map(x => x.cpu_temp_c), 100) : ''}
+    ${gpu ? tile(gpus.length > 1 ? 'Main GPU' : 'GPU', pct(gpu.usage), gpuDetail(gpu), gpuVals(gpu, 'usage'), 100) : ''}
     ${tile('Memory', pct(p.mem_pct), `${ofBytes(p.mem_used, total)} in use`, r.map(x => x.mem_pct), 100)}
     ${tile('Disk and file I/O', rate(p.io_rate), 'All apps reading and writing files', r.map(x => x.io_rate))}
     ${tile('Network', rate(d.net_in + d.net_out), `in ${rate(d.net_in)} · out ${rate(d.net_out)}`, r.map(x => x.net_rate))}
     ${tile('Processes', Math.round(p.procs) || '–', 'Programs and background services', r.map(x => x.procs))}
     ${p.commit_pct ? tile('Committed memory', pct(p.commit_pct), 'RAM plus page file promised to apps', r.map(x => x.commit_pct), 100) : tile('Apps open', Math.round(p.apps) || d.apps.length, 'Programs with at least one process', r.map(x => x.apps))}
   </div>
+  ${gpus.length ? `<section class="panel">
+    <div class="panel-head"><h2>Graphics</h2><span class="hint">NVIDIA readings come from the graphics driver, the same interface OMEN Gaming Hub uses. Other adapters use Windows' GPU counters. CPU temperature is the warmest thermal zone Windows exposes without administrator rights.</span></div>
+    <div class="wrap-x" style="margin-top:10px"><table class="tbl freeze"><thead><tr><th>GPU</th><th class="r">In use</th><th class="r">Temperature</th><th class="r">Memory</th></tr></thead><tbody>
+    ${gpus.map(g => `<tr><td class="fill wrap"><b class="strong">${esc(g.name)}</b><span class="sub">${/nvidia|geforce|quadro|rtx|gtx/i.test(g.name) ? 'NVIDIA driver' : 'Windows GPU counters'}</span></td>
+      <td class="r"><div class="barcell"><b>${pct(g.usage)}</b>${bar(g.usage)}</div></td>
+      <td class="r num">${tempC(g.temp_c)}</td>
+      <td class="r num">${g.mem_used && g.mem_total ? ofBytes(g.mem_used, g.mem_total) : '–'}</td></tr>`).join('')}
+    </tbody></table></div></section>` : ''}
   <section class="panel">
     <div class="panel-head"><h2>Using the most right now</h2><span class="grow"></span><span class="lbl muted">Sort by</span>
       ${seg('sort', [['cpu', 'CPU'], ['mem', 'Memory'], ['io', 'I/O']], S.sort)}</div>
@@ -623,6 +638,8 @@ async function pcHistory() {
   }
   const opts = [...new Set([...(S.histApps || []), ...(S.histApp ? [S.histApp] : [])])];
   const gl = S.histApp ? gapApp : 'Not recording';
+  const gpu = (d.gpus || [])[0];
+  const gpuPts = k => gpu ? gpu.points.map(p => [p.ts, p[k]]) : [];
   const charts = S.histApp ? `
     ${lineChart({ id: 'h-cpu', title: `CPU used by ${esc(exeName(S.histApp))}`, pts: pick('cpu'), from, to, bucket: b, fmt: cpuFmt, group: 'h', gapLabel: gl })}
     ${lineChart({ id: 'h-mem', title: 'Memory', pts: pick('mem'), from, to, bucket: b, fmt: bytes, group: 'h', gapLabel: gl })}
@@ -630,6 +647,9 @@ async function pcHistory() {
     ${lineChart({ id: 'h-pr', title: 'Processes', pts: pick('procs'), from, to, bucket: b, fmt: v => Math.round(v), whole: true, group: 'h', gapLabel: gl, h: 70 })}
     <p class="note">Gaps mean the app was not running or nothing was recorded. Network is not shown for single apps because Windows does not report it per app.</p>` : `
     ${lineChart({ id: 'h-cpu', title: 'CPU', pts: pick('cpu'), from, to, bucket: b, max: 100, fmt: cpuFmt, group: 'h', gapLabel: gl, tip: tipApps })}
+    ${P.some(p => p.cpu_temp_c != null) ? lineChart({ id: 'h-cputemp', title: 'CPU temperature (warmest thermal zone)', pts: P.map(p => [p.ts, p.cpu_temp_c]), from, to, bucket: b, max: 100, fmt: v => Math.round(v) + '°C', group: 'h', gapLabel: 'No sensor data', h: 90 }) : ''}
+    ${gpu ? lineChart({ id: 'h-gpu', title: `GPU · ${esc(gpu.name)}`, pts: gpuPts('usage'), from, to, bucket: b, max: 100, fmt: cpuFmt, group: 'h', gapLabel: 'No sensor data', h: 90 }) : ''}
+    ${gpu && gpu.points.some(p => p.temp_c != null) ? lineChart({ id: 'h-gputemp', title: 'GPU temperature', pts: gpuPts('temp_c'), from, to, bucket: b, max: 100, fmt: v => Math.round(v) + '°C', group: 'h', gapLabel: 'No sensor data', h: 80 }) : ''}
     ${lineChart({ id: 'h-mem', title: 'Memory', pts: pick('mem_pct'), from, to, bucket: b, max: 100, fmt: v => Math.round(v) + '%', group: 'h', gapLabel: gl })}
     ${P.some(p => p.commit_pct) ? lineChart({ id: 'h-commit', title: 'Committed memory (RAM plus page file)', pts: P.map(p => [p.ts, p.commit_pct || null]), from, to, bucket: b, max: 100, fmt: v => Math.round(v) + '%', group: 'h', gapLabel: P.some(p => !p.commit_pct && p.cpu != null) ? 'No data' : gl, h: 90 }) : ''}
     ${lineChart({ id: 'h-io', title: 'Disk and file I/O', pts: pick('io_rate'), from, to, bucket: b, fmt: rate, group: 'h', gapLabel: gl, h: 90 })}

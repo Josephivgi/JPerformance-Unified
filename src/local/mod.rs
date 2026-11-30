@@ -10,6 +10,7 @@ pub mod leaks;
 pub mod procs;
 pub mod ramclean;
 pub mod recorder;
+pub mod sensors;
 pub mod apps;
 pub mod storage;
 pub mod tree;

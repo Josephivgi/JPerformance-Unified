@@ -122,6 +122,16 @@ CREATE TABLE IF NOT EXISTS collector_status (
     started   INTEGER NOT NULL,
     heartbeat INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS gpu_samples (
+    ts        INTEGER NOT NULL,
+    gpu       TEXT    NOT NULL,
+    name      TEXT    NOT NULL,
+    usage     REAL,
+    temp_c    REAL,
+    mem_used  INTEGER NOT NULL DEFAULT 0,
+    mem_total INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (ts, gpu)
+) WITHOUT ROWID;
 "#;
 
 pub fn open(path: &Path) -> Result<Connection> {
@@ -207,6 +217,9 @@ fn migrate(conn: &Connection) -> Result<()> {
             ))?;
         }
     }
+    if !cols.iter().any(|c| c == "cpu_temp_c") {
+        conn.execute_batch("ALTER TABLE system_samples ADD COLUMN cpu_temp_c REAL")?;
+    }
     Ok(())
 }
 
@@ -271,6 +284,8 @@ pub struct SystemSample {
     pub commit_total: u64,
     pub ts: i64,
     pub cpu: f64,
+    /// Warmest ACPI thermal zone, when Windows exposes one.
+    pub cpu_temp_c: Option<f64>,
     pub mem_used: u64,
     pub mem_total: u64,
     pub io_read: u64,
@@ -306,15 +321,26 @@ pub struct LiveApp {
     pub starts: f64,
 }
 
-pub fn write_sample(conn: &mut Connection, s: &SystemSample, live: &[LiveApp]) -> Result<()> {
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct GpuSample {
+    pub key: String,
+    pub name: String,
+    pub usage: Option<f64>,
+    pub temp_c: Option<f64>,
+    pub mem_used: u64,
+    pub mem_total: u64,
+}
+
+pub fn write_sample(conn: &mut Connection, s: &SystemSample, live: &[LiveApp], gpus: &[GpuSample]) -> Result<()> {
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     tx.execute(
         "INSERT OR REPLACE INTO system_samples
-         (ts, cpu, mem_used, mem_total, io_read, io_write, net_rx, net_tx, interval_ms, proc_count, app_count, commit_used, commit_total)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+         (ts, cpu, cpu_temp_c, mem_used, mem_total, io_read, io_write, net_rx, net_tx, interval_ms, proc_count, app_count, commit_used, commit_total)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         params![
             s.ts,
             s.cpu,
+            s.cpu_temp_c,
             s.mem_used as i64,
             s.mem_total as i64,
             s.io_read as i64,
@@ -335,6 +361,14 @@ pub fn write_sample(conn: &mut Connection, s: &SystemSample, live: &[LiveApp]) -
         )?;
         for a in live {
             stmt.execute(params![a.app, a.cpu, a.mem as i64, a.io_rate, a.procs, s.ts, a.titles, a.private as i64, a.starts])?;
+        }
+    }
+    {
+        let mut stmt = tx.prepare(
+            "INSERT OR REPLACE INTO gpu_samples(ts, gpu, name, usage, temp_c, mem_used, mem_total) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        )?;
+        for g in gpus {
+            stmt.execute(params![s.ts, g.key, g.name, g.usage, g.temp_c, g.mem_used as i64, g.mem_total as i64])?;
         }
     }
     tx.execute(
@@ -397,11 +431,12 @@ pub fn mark_collector_started(conn: &Connection, pid: u32, ts: i64) -> Result<()
 pub fn prune(conn: &Connection, older_than: i64) -> Result<usize> {
     let a = conn.execute("DELETE FROM system_samples WHERE ts < ?1", [older_than])?;
     let b = conn.execute("DELETE FROM app_minutes WHERE minute < ?1", [older_than])?;
+    let gpu_rows = conn.execute("DELETE FROM gpu_samples WHERE ts < ?1", [older_than])?;
     let c = conn.execute("DELETE FROM cleanup_log WHERE ts < ?1", [older_than])?;
     let d = conn.execute("DELETE FROM ram_runs WHERE ts < ?1", [older_than])?;
     // A leak that is still growing is kept however old it is; one that stopped is history.
     let e = conn.execute("DELETE FROM leak_finds WHERE resolved = 1 AND gone_ts < ?1", [older_than])?;
-    Ok(a + b + c + d + e)
+    Ok(a + b + gpu_rows + c + d + e)
 }
 
 // ---------- process activity and clean-up ----------
@@ -686,6 +721,8 @@ pub struct SysPoint {
     pub ts: i64,
     pub cpu: f64,
     pub cpu_max: f64,
+    /// Warmest thermal zone in Celsius; older rows and PCs without zones have none.
+    pub cpu_temp_c: Option<f64>,
     pub mem_pct: f64,
     pub mem_used: f64,
     /// bytes per second
@@ -705,7 +742,7 @@ pub fn system_series(conn: &Connection, from: i64, to: i64, bucket: i64) -> Resu
     let bucket = bucket.max(1);
     let mut stmt = conn.prepare(
         "SELECT (ts / ?3) * ?3 AS b,
-                AVG(cpu), MAX(cpu),
+                AVG(cpu), MAX(cpu), AVG(cpu_temp_c),
                 AVG(100.0 * mem_used / mem_total), AVG(mem_used),
                 1000.0 * SUM(io_read + io_write) / SUM(interval_ms),
                 1000.0 * SUM(net_rx + net_tx) / SUM(interval_ms),
@@ -720,13 +757,14 @@ pub fn system_series(conn: &Connection, from: i64, to: i64, bucket: i64) -> Resu
             ts: r.get(0)?,
             cpu: r.get(1)?,
             cpu_max: r.get(2)?,
-            mem_pct: r.get(3)?,
-            mem_used: r.get(4)?,
-            io_rate: r.get(5)?,
-            net_rate: r.get(6)?,
-            procs: r.get(7)?,
-            apps: r.get(8)?,
-            commit_pct: r.get(9)?,
+            cpu_temp_c: r.get(3)?,
+            mem_pct: r.get(4)?,
+            mem_used: r.get(5)?,
+            io_rate: r.get(6)?,
+            net_rate: r.get(7)?,
+            procs: r.get(8)?,
+            apps: r.get(9)?,
+            commit_pct: r.get(10)?,
         })
     })?;
     rows.collect()
@@ -734,7 +772,7 @@ pub fn system_series(conn: &Connection, from: i64, to: i64, bucket: i64) -> Resu
 
 pub fn latest_sample(conn: &Connection) -> Result<Option<(SysPoint, u64)>> {
     conn.query_row(
-        "SELECT ts, cpu, 100.0 * mem_used / mem_total, mem_used, mem_total,
+        "SELECT ts, cpu, cpu_temp_c, 100.0 * mem_used / mem_total, mem_used, mem_total,
                 1000.0 * (io_read + io_write) / interval_ms,
                 1000.0 * (net_rx + net_tx) / interval_ms, proc_count, app_count,
                 CASE WHEN commit_total > 0 THEN 100.0 * commit_used / commit_total ELSE 0 END
@@ -743,26 +781,96 @@ pub fn latest_sample(conn: &Connection) -> Result<Option<(SysPoint, u64)>> {
         [],
         |r| {
             let cpu: f64 = r.get(1)?;
-            let mem_used: i64 = r.get(3)?;
-            let mem_total: i64 = r.get(4)?;
+            let mem_used: i64 = r.get(4)?;
+            let mem_total: i64 = r.get(5)?;
             Ok((
                 SysPoint {
                     ts: r.get(0)?,
                     cpu,
                     cpu_max: cpu,
-                    mem_pct: r.get(2)?,
+                    cpu_temp_c: r.get(2)?,
+                    mem_pct: r.get(3)?,
                     mem_used: mem_used as f64,
-                    io_rate: r.get(5)?,
-                    net_rate: r.get(6)?,
-                    procs: r.get::<_, i64>(7)? as f64,
-                    apps: r.get::<_, i64>(8)? as f64,
-                    commit_pct: r.get(9)?,
+                    io_rate: r.get(6)?,
+                    net_rate: r.get(7)?,
+                    procs: r.get::<_, i64>(8)? as f64,
+                    apps: r.get::<_, i64>(9)? as f64,
+                    commit_pct: r.get(10)?,
                 },
                 mem_total as u64,
             ))
         },
     )
     .optional()
+}
+
+#[derive(serde::Serialize, Clone, Debug)]
+pub struct GpuPoint {
+    pub ts: i64,
+    pub usage: Option<f64>,
+    pub temp_c: Option<f64>,
+    pub mem_used: f64,
+    pub mem_total: f64,
+}
+
+#[derive(serde::Serialize, Clone, Debug)]
+pub struct GpuSeries {
+    pub key: String,
+    pub name: String,
+    pub points: Vec<GpuPoint>,
+}
+
+/// The newest reading of every GPU.
+pub fn latest_gpus(conn: &Connection) -> Result<Vec<GpuSample>> {
+    let mut stmt = conn.prepare(
+        "SELECT gpu, name, usage, temp_c, mem_used, mem_total FROM gpu_samples
+         WHERE ts = (SELECT MAX(ts) FROM gpu_samples) ORDER BY mem_total DESC, gpu",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok(GpuSample {
+            key: r.get(0)?,
+            name: r.get(1)?,
+            usage: r.get(2)?,
+            temp_c: r.get(3)?,
+            mem_used: r.get::<_, i64>(4)? as u64,
+            mem_total: r.get::<_, i64>(5)? as u64,
+        })
+    })?;
+    rows.collect()
+}
+
+/// GPU use and heat between `from` and `to`, averaged into `bucket`-second buckets.
+pub fn gpu_series(conn: &Connection, from: i64, to: i64, bucket: i64) -> Result<Vec<GpuSeries>> {
+    let bucket = bucket.max(1);
+    let mut stmt = conn.prepare(
+        "SELECT name, (ts / ?3) * ?3 AS b, AVG(usage), AVG(temp_c), AVG(mem_used), MAX(mem_total)
+         FROM gpu_samples WHERE ts >= ?1 AND ts <= ?2
+         GROUP BY name, b ORDER BY name, b",
+    )?;
+    let rows = stmt.query_map(params![from, to, bucket], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            GpuPoint {
+                ts: r.get(1)?,
+                usage: r.get(2)?,
+                temp_c: r.get(3)?,
+                mem_used: r.get::<_, Option<f64>>(4)?.unwrap_or(0.0),
+                mem_total: r.get::<_, Option<f64>>(5)?.unwrap_or(0.0),
+            },
+        ))
+    })?;
+    let mut out: Vec<GpuSeries> = Vec::new();
+    for row in rows {
+        let (name, point) = row?;
+        if out.last().is_none_or(|g| g.key != name) {
+            out.push(GpuSeries { key: name.clone(), name, points: Vec::new() });
+        }
+        out.last_mut().unwrap().points.push(point);
+    }
+    out.sort_by(|a, b| {
+        b.points.last().map(|p| p.mem_total as u64).unwrap_or(0).cmp(&a.points.last().map(|p| p.mem_total as u64).unwrap_or(0))
+    });
+    Ok(out)
 }
 
 #[derive(serde::Serialize, Clone, Debug)]

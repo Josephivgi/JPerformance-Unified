@@ -203,6 +203,7 @@ fn pc_summary(conn: &Connection) -> Result<Value, String> {
         "top_mem": top_mem.map(|r| json!({ "app": r.app, "name": ldesc::summary_name(&r.app, r.description.as_deref()), "mem": r.mem })),
         "top_cpu": top_cpu.map(|r| json!({ "app": r.app, "name": ldesc::summary_name(&r.app, r.description.as_deref()), "cpu": r.cpu })),
         "heartbeat": status.map(|s| s.heartbeat),
+        "gpus": ldb::latest_gpus(conn).unwrap_or_default(),
     }))
 }
 
@@ -404,10 +405,14 @@ async fn pc_now(app: tauri::State<'_, App>) -> Res {
     let live = ldb::live_apps(&l).map_err(e)?;
     let (rx, tx) = pc_net(&l);
     let latest = ldb::latest_sample(&l).map_err(e)?;
+    let gpus = ldb::latest_gpus(&l).map_err(e)?;
+    let gpu_series = ldb::gpu_series(&l, to - 600, to, 5).map_err(e)?;
     Ok(json!({
         "host": host_info(),
         "latest": latest.as_ref().map(|(p, total)| json!({ "point": p, "mem_total": total })),
         "recent": recent,
+        "gpus": gpus,
+        "gpu_series": gpu_series,
         "net_in": rx,
         "net_out": tx,
         "apps": live_json(&live),
@@ -446,6 +451,7 @@ async fn pc_history(app: tauri::State<'_, App>, range: i64, which: Option<String
             Ok(json!({
                 "bucket": bucket,
                 "points": ldb::system_series(&l, from, to, bucket).map_err(e)?,
+                "gpus": ldb::gpu_series(&l, from, to, bucket).map_err(e)?,
                 "heat": ldb::weekday_hour_cpu(&l, heat_from, to).map_err(e)?,
                 "apps": top.iter().map(|a| a.app.clone()).collect::<Vec<_>>(),
                 "names": names,
